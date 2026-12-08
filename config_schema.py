@@ -41,6 +41,16 @@ class OptimConfig:
     steps: int = 300
     use_mca: bool = True
     num_crops: int = 5
+    # SOTAttack.py: lambda in q_i = lambda_i*s_i + (1-lambda_i)*m_i.
+    #   adaptive = min(r_i, 1) (original), fixed = fixed_lambda, base_only = 1, multi_only = 0,
+    #   uniform = 1/(M+1)
+    mix: str = "adaptive"
+    fixed_lambda: float = 0.5
+    # SOTAttack.py: encoder weights w_i. adaptive = N*softmax(r) (original), uniform = 1
+    enc_weight: str = "adaptive"
+    # SOTAttack.py: run the M + 1 source views of a step through each encoder as one batch (same loss,
+    # fewer sequential passes). False = one pass per view, as in every run reported so far.
+    batch_views: bool = False
 
 
 @dataclass
@@ -59,6 +69,15 @@ class ModelConfig:
 
 
 @dataclass
+class LogConfig:
+    """Read-only measurement of the attack (SOTAttack.py); never changes the result."""
+
+    lambda_log: bool = False  # per image x step x encoder: s, m, r, lambda, w
+    diag_grad: bool = False  # also flip/share of sign(grad) without the multi-view term
+    diag_every: int = 10  # run the gradient diagnostic every N steps
+
+
+@dataclass
 class MainConfig:
     """Main configuration combining all sub-configs"""
 
@@ -67,8 +86,9 @@ class MainConfig:
     model: ModelConfig = field(default_factory=ModelConfig)
     wandb: WandbConfig = field(default_factory=WandbConfig)
     blackbox: BlackboxConfig = field(default_factory=BlackboxConfig)
+    log: LogConfig = field(default_factory=LogConfig)
     attack: str = "fgsm"  # can be [fgsm, mifgsm, pgd]
-    seed: Optional[int] = 2026  # null leaves PyTorch unseeded (original behaviour)
+    seed: Optional[int] = 0  # null leaves PyTorch unseeded (behaviour of the first runs)
 
 
 # register config for different setting

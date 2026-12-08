@@ -14,7 +14,6 @@ from config_schema import MainConfig
 from functools import partial
 from typing import List, Dict, Optional
 from torch import nn
-from pytorch_lightning import seed_everything
 import wandb
 from omegaconf import OmegaConf
 from tqdm import tqdm
@@ -31,7 +30,7 @@ from surrogates import (
     EnsembleFeatureLoss_OT_foa_attack
 )
 
-from utils import hash_training_config, setup_wandb, ensure_dir
+from utils import hash_training_config, setup_wandb, ensure_dir, report_step
 
 # Mapping from backbone names to model classes
 BACKBONE_MAP: Dict[str, type] = {
@@ -115,7 +114,8 @@ class ImageFolderWithPaths(torchvision.datasets.ImageFolder):
 
 @hydra.main(version_base=None, config_path="config", config_name="ensemble_3models")
 def main(cfg: MainConfig):
-    set_environment()
+    # Official default is 2023; cfg.seed overrides it so runs can be repeated over seeds.
+    set_environment(2023 if cfg.seed is None else int(cfg.seed))
 
     # Initialize wandb using shared utility
     setup_wandb(cfg, tags=["image_generation"])
@@ -168,6 +168,9 @@ def main(cfg: MainConfig):
         if cfg.data.batch_size * (i + 1) > cfg.data.num_samples:
             break
 
+        if all(os.path.exists(saved_path(cfg, p)) for p in path_org):
+            continue  # resume: this batch is already on disk
+
         print(f"\nProcessing image {i+1}/{cfg.data.num_samples//cfg.data.batch_size}")
 
         attack_imgpair(
@@ -183,6 +186,13 @@ def main(cfg: MainConfig):
         )
 
     wandb.finish()
+
+
+def saved_path(cfg: MainConfig, src_path: str) -> str:
+    """Where attack_imgpair() writes the adversarial image of one source image."""
+    folder, name = src_path.split("/")[-2], src_path.split("/")[-1]
+    return os.path.join(cfg.data.output, "img", hash_training_config(cfg), folder,
+                        os.path.splitext(name)[0] + ".png")
 
 
 def attack_imgpair(
@@ -298,6 +308,7 @@ def fgsm_attack(
 
     # Main optimization loop
     for epoch in pbar:
+        report_step(epoch, cfg.optim.steps)
 
         with torch.no_grad():
             ensemble_loss.set_ground_truth(target_crop(image_tgt))

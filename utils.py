@@ -94,7 +94,17 @@ def hash_training_config(cfg: MainConfig) -> str:
         },
         "attack": cfg.attack,
     }
-    
+    # Ablation settings are hashed only when they differ from the original method, so the
+    # original runs keep their folder names.
+    for key in ("mix", "enc_weight"):
+        value = cfg.optim.get(key, "adaptive")
+        if value != "adaptive":
+            train_config["optim"][key] = value
+    if cfg.optim.get("mix", "adaptive") == "fixed":
+        train_config["optim"]["fixed_lambda"] = float(cfg.optim.fixed_lambda)
+    if int(cfg.optim.get("num_crops", 5)) != 5:
+        train_config["optim"]["num_crops"] = int(cfg.optim.num_crops)
+
     # Convert to JSON string with sorted keys
     json_str = json.dumps(train_config, sort_keys=True)
     return hashlib.md5(json_str.encode()).hexdigest()
@@ -178,3 +188,17 @@ def get_output_paths(cfg: MainConfig, config_hash: Optional[str] = None) -> Dict
         return {'output_dir': img_legacy, 'desc_output_dir': desc_legacy}
 
     return {'output_dir': img_new, 'desc_output_dir': desc_new}
+
+
+def report_step(step: int, total: int) -> None:
+    """Tell the ablation runner which step the current image is at (file named by $ABL_PROGRESS).
+
+    Does nothing when the variable is unset, i.e. when the attack script is run by hand.
+    """
+    path = os.environ.get("ABL_PROGRESS")
+    if path and (step % 5 == 0 or step + 1 == total):
+        try:
+            with open(path, "w") as f:
+                f.write(f"{step + 1}/{total}")
+        except OSError:
+            pass
