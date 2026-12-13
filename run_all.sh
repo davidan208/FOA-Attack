@@ -41,7 +41,7 @@ fi
 if [ "$STAGE" = all ] || [ "$STAGE" = gen ]; then
     SMOKE_FLAG=--skip-smoke
     [ "$SMOKE" = 1 ] && SMOKE_FLAG=
-    python ablation_runs.py --out "$OUT" --gpus "$GPUS" --shard "$SHARD" --seeds "$SEEDS" ${ONLY:+--only "$ONLY"} $SMOKE_FLAG
+    python ablation_runs.py --out "$OUT" --gpus "$GPUS" --shard "$SHARD" --seeds "$SEEDS" ${ONLY:+--only "$ONLY"} ${PER_GPU:+--per-gpu "$PER_GPU"} $SMOKE_FLAG
 fi
 
 if [ "$STAGE" = all ] || [ "$STAGE" = eval ]; then

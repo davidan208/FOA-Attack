@@ -4,7 +4,9 @@
 #   part 2  M = 8, 9, 10; crop scale fixed at 0.5, 0.6, 0.7, 0.8, 0.9 (M = 5);
 #           adaptive and uniform mixing (M = 5); M = 1 with the full image as base view
 # Order: part 1 before part 2, and inside a part every configuration once before the next seed.
-# Eight RTX 5090, estimated from the runs before batched K-Means: part 1 after ~13 h, everything after ~35 h.
+# Several runs share a card when their memory fits: the first call measures this on one card (bench_gpu.py,
+# ~10 min) and writes gpu_profile.json; delete that file to measure again, PER_GPU=1 forces one run per card.
+# Eight RTX 5090 at one run per card (estimate): part 1 after ~13 h, everything after ~35 h.
 # Real speed: python timing.py --out ablation_sweep
 #
 #   SMOKE=1 GPUS=0,1,2,3,4,5,6,7 bash run_sweep.sh   # one image x two steps of every configuration first, then all
@@ -22,4 +24,9 @@ ONLY=$(queue fix05_M7_bv fix05_M6_bv fix05_bv fix05_M4_bv fix05_M3_bv fix05_M2_b
 ONLY+=$(queue fix05_M10_bv fix05_M9_bv fix05_M8_bv fix05_c05_bv fix05_c06_bv fix05_c07_bv fix05_c08_bv \
               fix05_c09_bv adaptive_bv uniform_bv fix05_M1_full_bv)
 export ONLY=${ONLY%,}
-OUT=${OUT:-ablation_sweep} STAGE=${STAGE:-gen} GPUS=${GPUS:-0,1,2,3} bash run_all.sh
+export OUT=${OUT:-ablation_sweep} STAGE=${STAGE:-gen} GPUS=${GPUS:-0,1,2,3}
+if [ "$STAGE" != eval ] && [ ! -f gpu_profile.json ] && [ -z "${PER_GPU:-}" ]; then
+    [ -x .venv/bin/python ] || bash setup_vast.sh
+    .venv/bin/python bench_gpu.py --gpu "${GPUS%%,*}"
+fi
+bash run_all.sh

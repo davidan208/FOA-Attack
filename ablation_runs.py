@@ -19,6 +19,7 @@ Next step: python evaluate.py
 
 import argparse
 import glob
+import json
 import os
 import queue
 import shutil
@@ -178,32 +179,93 @@ def run_attack(cmd, work_dir, env, bar=None):
     return proc.returncode
 
 
-def run_pool(jobs, slots, device, main_bar, image_bars):
-    """Each slot (one GPU) takes the next job from a shared queue until it is empty.
+PROFILE = os.path.join(HERE, "gpu_profile.json")   # written by bench_gpu.py on the machine that runs the sweep
 
+
+def load_profile():
+    """Memory model of one run (GB) and how many runs share a card. Without a measured profile: one run per card."""
+    profile = {"per_gpu": 1, "gpu_mem": 30.0, "mem_base": 7.0, "mem_per_view": 1.1}
+    if os.path.exists(PROFILE):
+        with open(PROFILE) as f:
+            profile.update(json.load(f))
+    return profile
+
+
+def job_mem(variant, profile):
+    """Estimated peak GPU memory of a run: models + one share per view in a step (target + base + M)."""
+    script, overrides, _ = ALL_VARIANTS[variant]
+    views = 2
+    if script == SOT:
+        m = [o.split("=")[1] for o in COMMON + overrides if o.startswith("optim.num_crops=")][-1]
+        views = int(m) + 2
+    return profile["mem_base"] + profile["mem_per_view"] * views
+
+
+def run_pool(jobs, slots, device, main_bar, image_bars, per_gpu=1, profile=None):
+    """Every card runs up to per_gpu jobs at once, as long as their estimated memory fits (job["mem"]).
+
+    Jobs start in queue order. A job too big for the room left on a card waits for a card to empty: the
+    first card that meets it stops taking new jobs until it has room, so big jobs are not starved.
     jobs: dicts with name, variant, seed, work, num, extra, final. Returns the failed jobs
     as (name, exit code, images produced, log path).
     """
-    todo = queue.Queue()
-    for job in jobs:
-        todo.put(job)
-    failures, lock = [], threading.Lock()
+    profile = profile or load_profile()
+    pending = list(jobs)
+    for job in pending:
+        job.setdefault("mem", job_mem(job["variant"], profile))
+    cards = list(dict.fromkeys(slots))
+    used = {g: 0.0 for g in cards}
+    running = {g: 0 for g in cards}
+    reserved = {}                      # card -> the job it is emptying itself for
+    failures, lock = [], threading.Condition()
+
+    def fits(job, gpu):
+        return running[gpu] == 0 or (running[gpu] < per_gpu and used[gpu] + job["mem"] <= profile["gpu_mem"])
+
+    def take(gpu):
+        """Next job for this card, or None when nothing is left for it. Call with the lock held."""
+        while pending and not STOP.is_set():
+            if gpu in reserved:
+                job = reserved[gpu]
+                if fits(job, gpu):
+                    del reserved[gpu]
+                    pending.remove(job)
+                    return job
+            else:
+                held = list(reserved.values())
+                for job in pending:
+                    if job in held:
+                        continue
+                    if fits(job, gpu):
+                        pending.remove(job)
+                        return job
+                    if job is pending[0] or all(j in held for j in pending[:pending.index(job)]):
+                        reserved[gpu] = job      # the head of the queue does not fit: keep this card for it
+                        break
+            lock.wait(1)
+        return None
 
     def worker(slot, gpu):
         env = child_env(gpu)
         tag = "cpu" if gpu is None else f"gpu{gpu}"
         bar = tqdm(total=1, unit="img", position=slot + 1, leave=False) if image_bars else None
         while not STOP.is_set():
-            try:
-                job = todo.get_nowait()
-            except queue.Empty:
-                break
+            with lock:
+                job = take(gpu)
+                if job is None:
+                    break
+                used[gpu] += job["mem"]
+                running[gpu] += 1
             if bar is not None:
                 bar.reset(total=job["num"])
                 bar.set_postfix_str("loading models", refresh=False)
                 bar.set_description_str(f"{tag} {job['name']:<18}")
             cmd = build_cmd(job["variant"], job["seed"], job["work"], device, job["num"], job["extra"])
             code = run_attack(cmd, job["work"], env, bar)
+            with lock:
+                used[gpu] -= job["mem"]
+                running[gpu] -= 1
+                lock.notify_all()
             if STOP.is_set():
                 break
             produced = count_pngs(os.path.join(job["work"], "img"))
@@ -220,7 +282,8 @@ def run_pool(jobs, slots, device, main_bar, image_bars):
         if bar is not None:
             bar.close()
 
-    threads = [threading.Thread(target=worker, args=(i, gpu), daemon=True) for i, gpu in enumerate(slots)]
+    threads = [threading.Thread(target=worker, args=(i, gpu), daemon=True)
+               for i, gpu in enumerate(g for g in cards for _ in range(per_gpu))]
     for t in threads:
         t.start()
     try:
@@ -254,6 +317,8 @@ def main():
                          "(default: all variants x --seeds)")
     ap.add_argument("--num", type=int, default=100, help="image pairs per run")
     ap.add_argument("--gpus", default="0", help="comma-separated GPU indices; runs are shared out dynamically")
+    ap.add_argument("--per-gpu", type=int, default=None,
+                    help="runs sharing one card when their memory fits (default: gpu_profile.json, else 1)")
     ap.add_argument("--device", default=None, help="torch device override, e.g. cpu (default: the --gpus cards)")
     ap.add_argument("--shard", default="0/1", help="i/n: take every n-th run (only for several machines)")
     ap.add_argument("--skip-smoke", action="store_true")
@@ -290,6 +355,8 @@ def main():
     images_root, work_root = os.path.join(out, "images"), os.path.join(out, "work")
     device = args.device or "cuda:0"   # each child sees only its own card, as cuda:0
     slots = [None] if args.device else [int(g) for g in args.gpus.split(",")]
+    profile = load_profile()
+    per_gpu = args.per_gpu or int(profile["per_gpu"])
 
     def is_done(v, s):
         return count_pngs(os.path.join(images_root, run_name(v, s))) >= args.num
@@ -297,10 +364,12 @@ def main():
     if args.list or args.dry_run:
         for v, s in queue:
             state = "done" if is_done(v, s) else "todo"
-            print(f"[{state}] {run_name(v, s):<22} {ALL_VARIANTS[v][2]}")
+            print(f"[{state}] {run_name(v, s):<22} ~{job_mem(v, profile):4.1f} GB  {ALL_VARIANTS[v][2]}")
             if args.dry_run:
                 print("   " + " ".join(build_cmd(v, s, os.path.join(work_root, run_name(v, s)), device, args.num, args.overrides)))
         print(f"{len(queue)} runs, {sum(is_done(v, s) for v, s in queue)} done -> {images_root}")
+        print(f"Up to {per_gpu} run(s) per card within {profile['gpu_mem']:.0f} GB"
+              + ("" if os.path.exists(PROFILE) else " (no gpu_profile.json: run bench_gpu.py to measure)"))
         return 0
 
     if not args.device:
@@ -322,7 +391,7 @@ def main():
                      extra=[*args.overrides, "data.num_samples=1", "optim.steps=2"])
                 for v in dict.fromkeys(v for v, _ in todo)]
         with tqdm(total=len(jobs), desc="smoke", unit="variant", position=0) as bar:
-            failed = run_pool(jobs, slots, device, bar, image_bars=True)
+            failed = run_pool(jobs, slots, device, bar, True, per_gpu, profile)
         if failed:
             print("Smoke test failed, nothing was started: " + ", ".join(f[0] for f in failed))
             return 1
@@ -332,7 +401,7 @@ def main():
                  num=args.num, final=os.path.join(images_root, run_name(v, s)), extra=args.overrides)
             for v, s in todo]
     with tqdm(total=len(queue), initial=len(queue) - len(todo), desc="runs", unit="run", position=0) as runs_bar:
-        failures = [f[0] for f in run_pool(jobs, slots, device, runs_bar, image_bars=True)]
+        failures = [f[0] for f in run_pool(jobs, slots, device, runs_bar, True, per_gpu, profile)]
 
     done = sum(is_done(v, s) for v, s in queue)
     print(f"{done}/{len(queue)} runs complete in {images_root}"
