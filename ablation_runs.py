@@ -248,9 +248,13 @@ def main():
 
     seeds = [int(s) for s in args.seeds.split(",")]
     wanted = {}   # variant -> its seeds
+    given = []    # (variant, seed) in the order written in --only; a name may appear more than once
     for item in ([x.strip() for x in args.only.split(",")] if args.only else list(VARIANTS)):
         name, _, own = item.partition(":")
-        wanted[name] = [int(s) for s in own.split("+")] if own else seeds
+        for s in ([int(s) for s in own.split("+")] if own else seeds):
+            if s not in wanted.setdefault(name, []):
+                wanted[name].append(s)
+                given.append((name, s))
     names = list(wanted)
     unknown = [v for v in names if v not in ALL_VARIANTS]
     if unknown:
@@ -262,7 +266,7 @@ def main():
     # Default: seed outermost, so every variant gets its first seed before any gets its second.
     # With --only the order is the one given (list the longest run first so it starts at once).
     if args.only:
-        queue = [(v, s) for v in names for s in wanted[v]]
+        queue = given
     else:
         queue = [(v, s) for s in seeds for v in names]
     queue = queue[shard_i::shard_n]
