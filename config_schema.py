@@ -51,6 +51,8 @@ class OptimConfig:
     # SOTAttack.py: run the M + 1 source views of a step through each encoder as one batch (same loss,
     # fewer sequential passes). False = one pass per view, as in every run reported so far.
     batch_views: bool = False
+    # SOTAttack.py: the base view is the whole source image instead of a random crop; the M extra views stay crops.
+    full_base: bool = False
 
 
 @dataclass

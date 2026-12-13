@@ -80,6 +80,18 @@ EXTRA_VARIANTS = {
 for _m in (1, 2, 3, 4, 6):
     EXTRA_VARIANTS[f"fix05_M{_m}_bv"] = (SOT, ["optim.mix=fixed", "optim.fixed_lambda=0.5", f"optim.num_crops={_m}",
                                               "optim.batch_views=true"], f"lambda = 0.5, M = {_m}, views batched")
+# Rest of the sweep, all batched: more views, fixed crop scales, the other two mixes, a full-image base view.
+_BV = ["optim.batch_views=true"]
+_HALF = ["optim.mix=fixed", "optim.fixed_lambda=0.5", *_BV]
+for _m in (8, 9, 10):
+    EXTRA_VARIANTS[f"fix05_M{_m}_bv"] = (SOT, [*_HALF, f"optim.num_crops={_m}"], f"lambda = 0.5, M = {_m}, views batched")
+for _c in (5, 6, 7, 8, 9):   # source and target crops both take this fraction of the image area
+    EXTRA_VARIANTS[f"fix05_c0{_c}_bv"] = (SOT, [*_HALF, f"model.crop_scale=[0.{_c},0.{_c}]"],
+                                         f"lambda = 0.5, M = 5, crop scale fixed at 0.{_c}")
+EXTRA_VARIANTS["adaptive_bv"] = (SOT, ["optim.mix=adaptive", *_BV], "adaptive lambda, M = 5, views batched")
+EXTRA_VARIANTS["uniform_bv"] = (SOT, ["optim.mix=uniform", *_BV], "all M + 1 views weigh the same, M = 5, views batched")
+EXTRA_VARIANTS["fix05_M1_full_bv"] = (SOT, [*_HALF, "optim.num_crops=1", "optim.full_base=true"],
+                                     "lambda = 0.5, M = 1, base view = full image")
 ALL_VARIANTS = {**VARIANTS, **EXTRA_VARIANTS}
 
 COMMON = [

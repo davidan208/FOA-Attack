@@ -595,7 +595,7 @@ def get_similarity_loss(
     """
     Computes similarity loss dynamically, supporting both standard OT loss and Multi-Crop Alignment (MCA).
     """
-    if source_crop is not None and cfg.model.use_source_crop:
+    if source_crop is not None and cfg.model.use_source_crop and not cfg.optim.full_base:
         base_image = source_crop(image)
     else:
         base_image = image

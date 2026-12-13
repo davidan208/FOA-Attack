@@ -39,4 +39,4 @@ lambda_study/
 ablation_results.tgz
 demo_out/
 stability_out*/
-ablation_m17/
+ablation_sweep/
