@@ -93,6 +93,14 @@ EXTRA_VARIANTS["adaptive_bv"] = (SOT, ["optim.mix=adaptive", *_BV], "adaptive la
 EXTRA_VARIANTS["uniform_bv"] = (SOT, ["optim.mix=uniform", *_BV], "all M + 1 views weigh the same, M = 5, views batched")
 EXTRA_VARIANTS["fix05_M1_full_bv"] = (SOT, [*_HALF, "optim.num_crops=1", "optim.full_base=true"],
                                      "lambda = 0.5, M = 1, base view = full image")
+# M x mixing grid (crop scale 0.5-0.9): M = 5 is 'adaptive_bv' / 'uniform_bv' / 'fix05_bv'.
+# At M = 1 uniform and lambda 0.5 are the same thing (each of the two views weighs 1/2), so only one is kept.
+for _m in (1, 2, 3, 4, 6, 7, 8, 9, 10):
+    EXTRA_VARIANTS[f"adaptive_M{_m}_bv"] = (SOT, ["optim.mix=adaptive", f"optim.num_crops={_m}", *_BV],
+                                           f"adaptive lambda, M = {_m}, views batched")
+    if _m > 1:
+        EXTRA_VARIANTS[f"uniform_M{_m}_bv"] = (SOT, ["optim.mix=uniform", f"optim.num_crops={_m}", *_BV],
+                                              f"all M + 1 views weigh the same, M = {_m}, views batched")
 # Every batched-views variant also runs the K-Means of a step in one batch (same result, less waiting).
 for _name, (_script, _over, _desc) in list(EXTRA_VARIANTS.items()):
     if _name.endswith("_bv"):
@@ -141,6 +149,7 @@ def child_env(gpu):
 
 
 STOP = threading.Event()
+FINISHED = threading.Event()   # the queue has ended (done, failed or interrupted)
 
 
 def run_attack(cmd, work_dir, env, bar=None):
@@ -199,6 +208,66 @@ def job_mem(variant, profile):
         m = [o.split("=")[1] for o in COMMON + overrides if o.startswith("optim.num_crops=")][-1]
         views = int(m) + 2
     return profile["mem_base"] + profile["mem_per_view"] * views
+
+
+def load_dotenv(path):
+    if os.path.exists(path):
+        for line in open(path, encoding="utf-8"):
+            key, eq, value = line.strip().partition("=")
+            if eq and key and not key.startswith("#"):
+                os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+def median_gap(folder):
+    """Seconds per image of a run: median time between two saved images."""
+    times = sorted(os.path.getmtime(f) for f in glob.glob(os.path.join(folder, "**", "*.png"), recursive=True))
+    gaps = sorted(b - a for a, b in zip(times, times[1:]))
+    return gaps[len(gaps) // 2] if gaps else None
+
+
+def watch_wandb(project, out, names, num, per_gpu, every=60):
+    """Progress of the whole queue on Weights & Biases, from the files on disk (the attacks are not touched).
+
+    Charts: progress/* (runs and images done, percent, hours left), images/<run>, sec_per_image/<run>
+    (final value when the run is complete; comparable between runs only at one run per card).
+    """
+    import wandb
+    load_dotenv(os.path.join(HERE, ".env"))
+    run = wandb.init(project=project, name=os.path.basename(out), resume="allow", id=os.path.basename(out),
+                     config={"runs": names, "images_per_run": num, "runs_per_gpu": per_gpu})
+    start, first = time.time(), None
+
+    def images(name):
+        done = count_pngs(os.path.join(out, "images", name))
+        return done if done >= num else count_pngs(os.path.join(out, "work", name, "img"))
+
+    def loop():
+        nonlocal first
+        reported, last = set(), False
+        while True:
+            counts = {name: min(images(name), num) for name in names}
+            total = sum(counts.values())
+            first = total if first is None else first
+            row = {f"images/{name}": c for name, c in counts.items()}
+            row.update({"progress/runs_done": sum(c >= num for c in counts.values()), "progress/images_done": total,
+                        "progress/percent": 100 * total / (num * len(names))})
+            if total > first:
+                row["progress/hours_left"] = (num * len(names) - total) * (time.time() - start) / (total - first) / 3600
+            for name, c in counts.items():
+                if c >= num and name not in reported:
+                    reported.add(name)
+                    gap = median_gap(os.path.join(out, "images", name))
+                    if gap:
+                        row[f"sec_per_image/{name}"] = gap
+            run.log(row)
+            if last or total >= num * len(names):
+                break
+            last = FINISHED.wait(every)      # one more report after the queue has ended
+        run.finish()
+
+    thread = threading.Thread(target=loop, daemon=True)
+    thread.start()
+    return thread
 
 
 def run_pool(jobs, slots, device, main_bar, image_bars, per_gpu=1, profile=None):
@@ -319,6 +388,8 @@ def main():
     ap.add_argument("--gpus", default="0", help="comma-separated GPU indices; runs are shared out dynamically")
     ap.add_argument("--per-gpu", type=int, default=None,
                     help="runs sharing one card when their memory fits (default: gpu_profile.json, else 1)")
+    ap.add_argument("--wandb", default=os.environ.get("WANDB_PROJECT"),
+                    help="Weights & Biases project for live progress (needs WANDB_API_KEY in .env or the environment)")
     ap.add_argument("--device", default=None, help="torch device override, e.g. cpu (default: the --gpus cards)")
     ap.add_argument("--shard", default="0/1", help="i/n: take every n-th run (only for several machines)")
     ap.add_argument("--skip-smoke", action="store_true")
@@ -400,8 +471,14 @@ def main():
     jobs = [dict(name=run_name(v, s), variant=v, seed=s, work=os.path.join(work_root, run_name(v, s)),
                  num=args.num, final=os.path.join(images_root, run_name(v, s)), extra=args.overrides)
             for v, s in todo]
+    watcher = watch_wandb(args.wandb, out, [run_name(v, s) for v, s in queue], args.num, per_gpu) if args.wandb else None
     with tqdm(total=len(queue), initial=len(queue) - len(todo), desc="runs", unit="run", position=0) as runs_bar:
-        failures = [f[0] for f in run_pool(jobs, slots, device, runs_bar, True, per_gpu, profile)]
+        try:
+            failures = [f[0] for f in run_pool(jobs, slots, device, runs_bar, True, per_gpu, profile)]
+        finally:
+            FINISHED.set()
+            if watcher:
+                watcher.join(120)
 
     done = sum(is_done(v, s) for v, s in queue)
     print(f"{done}/{len(queue)} runs complete in {images_root}"
