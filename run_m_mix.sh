@@ -11,17 +11,29 @@
 # From phase 2 on several runs share a card when memory allows (measured once by bench_gpu.py).
 # Hours are estimates for eight RTX 5090; everything: about 2 to 2.5 days.
 #
-#   GPUS=0,1,2,3,4,5,6,7 bash run_m_mix.sh                 # images, all phases
-#   PHASES="1 2" GPUS=0,1,2,3,4,5,6,7 bash run_m_mix.sh    # only the lambda 0.5 curve
-#   WANDB_PROJECT=sotattack-ablation GPUS=... bash run_m_mix.sh    # live progress (WANDB_API_KEY in .env)
-#   python timing.py --out ablation_m_mix                  # seconds per image: read the fix05_*_s0 rows
-#   STAGE=eval bash run_m_mix.sh                           # descriptions, judge, tables (needs .env)
+#   WANDB_PROJECT=sotattack-ablation bash run_m_mix.sh               # all phases, all cards, live on wandb
+#   PHASES="1 2" WANDB_PROJECT=sotattack-ablation bash run_m_mix.sh  # only the lambda 0.5 curve
+#   GPUS=0,1,2,3 bash run_m_mix.sh                                   # chosen cards, no wandb
+#   WANDB_PROJECT=sotattack-ablation STAGE=eval bash run_m_mix.sh    # descriptions, judge, tables -> wandb
+# .env: WANDB_API_KEY for wandb; GEMINI_API_KEY and DEEPSEEK_API_KEY for STAGE=eval. See README.md.
 #
 # Everything resumes: run the same command again after an interruption. Output: ablation_m_mix/
 set -euo pipefail
 cd "$(dirname "$0")"
 
-export OUT=${OUT:-ablation_m_mix} GPUS=${GPUS:-0,1,2,3}
+if [ -z "${GPUS:-}" ]; then      # every card of the machine
+    n=$(nvidia-smi --query-gpu=index --format=csv,noheader 2>/dev/null | wc -l | tr -d ' ')
+    GPUS=$(seq -s, 0 $(( ${n:-1} > 0 ? ${n:-1} - 1 : 0 )))
+fi
+export OUT=${OUT:-ablation_m_mix} GPUS=${GPUS%,}
+[ -x .venv/bin/python ] || bash setup_vast.sh
+if [ -n "${WANDB_PROJECT:-}" ]; then
+    export WANDB_PROJECT
+    if [ -z "${WANDB_API_KEY:-}" ] && ! grep -q '^WANDB_API_KEY=.' .env 2>/dev/null; then
+        echo "WANDB_PROJECT is set but there is no WANDB_API_KEY: add a line WANDB_API_KEY=... to $(pwd)/.env"
+        exit 1
+    fi
+fi
 STAGE=${STAGE:-gen}
 PHASES=${PHASES:-1 2 3 4}
 
@@ -40,6 +52,9 @@ only() {    # only <mix> <seed>...: M = 10..1 of one mixing rule (long runs firs
 
 if [ "$STAGE" = eval ]; then
     ONLY="$(only fix05 0 1 2),$(only adaptive 0 1 2),$(only uniform 0 1 2)" STAGE=eval bash run_all.sh
+    if [ -n "${WANDB_PROJECT:-}" ]; then
+        .venv/bin/python wandb_results.py --out "$OUT" --project "$WANDB_PROJECT"
+    fi
     exit
 fi
 for phase in $PHASES; do

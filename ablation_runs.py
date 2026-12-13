@@ -225,45 +225,101 @@ def median_gap(folder):
     return gaps[len(gaps) // 2] if gaps else None
 
 
+def describe_run(name):
+    """'adaptive_M7_bv_s1' -> ('adaptive', 7, 1); mix is the part before _M, M defaults to 5."""
+    variant, _, seed = name.rpartition("_s")
+    overrides = COMMON + ALL_VARIANTS[variant][1] if variant in ALL_VARIANTS else []
+    get = lambda key, default: next((o.split("=")[1] for o in reversed(overrides) if o.startswith(key + "=")), default)
+    mix = get("optim.mix", "adaptive")
+    if mix == "fixed":
+        mix = "lambda" + get("optim.fixed_lambda", "0.5")
+    return mix, int(get("optim.num_crops", 5)), int(seed)
+
+
 def watch_wandb(project, out, names, num, per_gpu, every=60):
     """Progress of the whole queue on Weights & Biases, from the files on disk (the attacks are not touched).
 
-    Charts: progress/* (runs and images done, percent, hours left), images/<run>, sec_per_image/<run>
-    (final value when the run is complete; comparable between runs only at one run per card).
+    progress/*            runs done / running / waiting, images done, percent, hours left, images per hour
+    images/<run>          images saved so far
+    step/<run>            optimisation step of the image a running run is on
+    sec_per_image/<run>   when a run is complete (comparable between runs only at one run per card)
+    timing/sec_per_image  against timing/M, for complete seed-0 runs of the one-run-per-card phase
+    status                table of every run: mix, M, seed, state, images, seconds per image
     """
     import wandb
     load_dotenv(os.path.join(HERE, ".env"))
     run = wandb.init(project=project, name=os.path.basename(out), resume="allow", id=os.path.basename(out),
-                     config={"runs": names, "images_per_run": num, "runs_per_gpu": per_gpu})
+                     config={"images_per_run": num, "runs_per_gpu": per_gpu})
+    run.define_metric("timing/M")
+    run.define_metric("timing/*", step_metric="timing/M")
     start, first = time.time(), None
 
     def images(name):
         done = count_pngs(os.path.join(out, "images", name))
         return done if done >= num else count_pngs(os.path.join(out, "work", name, "img"))
 
+    def step_of(name):
+        path = os.path.join(out, "work", name, "progress")
+        try:
+            if time.time() - os.path.getmtime(path) < 600:
+                return int(open(path).read().split("/")[0])
+        except (OSError, ValueError):
+            pass
+        return None
+
     def loop():
         nonlocal first
-        reported, last = set(), False
+        seconds, last, tick, tables = {}, False, 0, True
         while True:
+            try:
+                total = report(seconds, last, tick, tables)
+            except Exception as exc:               # never let the dashboard stop or disturb the sweep
+                tqdm.write(f"wandb: report failed ({type(exc).__name__}: {str(exc)[:120]}); will try again")
+                total, tables = 0, False           # tables need the server; keep the plain numbers coming
+            if last or total >= num * len(names):
+                break
+            last = FINISHED.wait(every)            # one more report after the queue has ended
+            tick += 1
+        try:
+            run.finish()
+        except Exception:
+            pass
+
+    def report(seconds, last, tick, tables):
+        nonlocal first
+        if True:
             counts = {name: min(images(name), num) for name in names}
+            steps = {name: step_of(name) for name in names if counts[name] < num}
+            running = [n for n, s in steps.items() if s is not None]
             total = sum(counts.values())
             first = total if first is None else first
             row = {f"images/{name}": c for name, c in counts.items()}
-            row.update({"progress/runs_done": sum(c >= num for c in counts.values()), "progress/images_done": total,
-                        "progress/percent": 100 * total / (num * len(names))})
-            if total > first:
-                row["progress/hours_left"] = (num * len(names) - total) * (time.time() - start) / (total - first) / 3600
+            row.update({f"step/{name}": steps[name] for name in running})
+            done = sum(c >= num for c in counts.values())
+            row.update({"progress/runs_done": done, "progress/runs_running": len(running),
+                        "progress/runs_waiting": len(names) - done - len(running),
+                        "progress/images_done": total, "progress/percent": 100 * total / (num * len(names))})
+            elapsed = time.time() - start
+            if total > first and elapsed > 0:
+                row["progress/images_per_hour"] = (total - first) / elapsed * 3600
+                row["progress/hours_left"] = (num * len(names) - total) * elapsed / (total - first) / 3600
             for name, c in counts.items():
-                if c >= num and name not in reported:
-                    reported.add(name)
-                    gap = median_gap(os.path.join(out, "images", name))
-                    if gap:
-                        row[f"sec_per_image/{name}"] = gap
+                if c >= num and name not in seconds:
+                    seconds[name] = median_gap(os.path.join(out, "images", name))
+                    if seconds[name]:
+                        row[f"sec_per_image/{name}"] = seconds[name]
+                        mix, m, seed = describe_run(name)
+                        if seed == 0 and per_gpu == 1:
+                            run.log({"timing/M": m, "timing/sec_per_image": seconds[name],
+                                     f"timing/sec_per_image_{mix}": seconds[name]})
+            if tables and (tick % 10 == 0 or last or total >= num * len(names)):
+                table = wandb.Table(columns=["run", "mix", "M", "seed", "state", "images", "sec_per_image"])
+                for name in names:
+                    state = "done" if counts[name] >= num else "running" if name in running else "waiting"
+                    table.add_data(name, *describe_run(name), state, counts[name], seconds.get(name))
+                row["status"] = table
             run.log(row)
-            if last or total >= num * len(names):
-                break
-            last = FINISHED.wait(every)      # one more report after the queue has ended
-        run.finish()
+            return total
 
     thread = threading.Thread(target=loop, daemon=True)
     thread.start()

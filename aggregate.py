@@ -186,6 +186,18 @@ def main():
             row(v, label, ref="fixlam05") for v, label in [
                 ("fixlam05", "one pass per view"), ("fix05_bv", "views batched")] if "fix05_bv" in per_run]),
     ]
+    # M x mixing rule, views batched (run_m_mix.sh): each rule against its own M = 5.
+    for mix, label in (("fix05", "λ = 0.5"), ("adaptive", "adaptive λ"), ("uniform", "uniform over the M + 1 views")):
+        name = lambda m: f"{mix}_bv" if m == 5 else f"{mix}_M{m}_bv"
+        tables.append((f"Number of extra views M, {label}, views batched (reference: M = 5)",
+                       ["Variant", "Seeds", "Passes/step"] + metric_heads_for(name(5)),
+                       [row(name(m), f"M = {m}", (3 * (m + 2),), ref=name(5)) for m in range(1, 11)]))
+    # The three rules at M = 5.
+    tables.append(("Mixing rule at M = 5, views batched (reference: λ = 0.5)",
+                   ["Variant", "Seeds"] + metric_heads_for("fix05_bv"),
+                   [row(v, label, ref="fix05_bv") for v, label in [
+                       ("fix05_bv", "λ = 0.5"), ("adaptive_bv", "adaptive λ"), ("uniform_bv", "uniform")]
+                    if "adaptive_bv" in per_run or "uniform_bv" in per_run]))
 
     md = [f"# Ablation summary ({args.num} pairs, judge: DeepSeek)", ""]
     tex = []
