@@ -76,6 +76,10 @@ EXTRA_VARIANTS = {
     "fix05_M7_bv":   (SOT, ["optim.mix=fixed", "optim.fixed_lambda=0.5", "optim.num_crops=7", "optim.batch_views=true"],
                       "lambda = 0.5, M = 7, views batched"),
 }
+# M sweep with batched views: lambda 0.5, flexible crop scale, T = 300 (M = 5 is 'fix05_bv', M = 7 'fix05_M7_bv').
+for _m in (1, 2, 3, 4, 6):
+    EXTRA_VARIANTS[f"fix05_M{_m}_bv"] = (SOT, ["optim.mix=fixed", "optim.fixed_lambda=0.5", f"optim.num_crops={_m}",
+                                              "optim.batch_views=true"], f"lambda = 0.5, M = {_m}, views batched")
 ALL_VARIANTS = {**VARIANTS, **EXTRA_VARIANTS}
 
 COMMON = [
