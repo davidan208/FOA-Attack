@@ -53,6 +53,9 @@ class OptimConfig:
     batch_views: bool = False
     # SOTAttack.py: the base view is the whole source image instead of a random crop; the M extra views stay crops.
     full_base: bool = False
+    # SOTAttack.py, with batch_views: K-Means of the target view and the M + 1 source views run together,
+    # one batch per encoder (batched_kmeans.py). Same algorithm and random draws as one call per view.
+    batch_kmeans: bool = False
 
 
 @dataclass

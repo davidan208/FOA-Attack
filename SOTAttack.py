@@ -13,6 +13,7 @@ from typing import List, Tuple, Dict, Any, Optional
 from tqdm import tqdm
 import wandb
 wandb.setup(wandb.Settings(mode="disabled"))
+from batched_kmeans import batched_kmeans, draw_init
 from config_schema import MainConfig
 
 # Import surrogate models and loss functions from surrogates module
@@ -72,6 +73,10 @@ class SOTLossFunction(nn.Module):
         self.last_record = None
         self.last_graph = None
 
+        # optim.batch_kmeans: the target's K-Means waits and runs together with the source views'
+        self.defer_kmeans = False
+        self.pending_target_tokens = []
+
     @torch.no_grad()
     def set_ground_truth(self, x: torch.Tensor):
         """
@@ -79,12 +84,18 @@ class SOTLossFunction(nn.Module):
         """
         self.ground_truth_global.clear()
         self.ground_truth_local.clear()
+        self.pending_target_tokens = []
         
         for model in self.extractors:
             # Extract features from current target image
             x_tensor, x_embedding = model.global_local_features(x.to(x.device))
             # x_tensor: [B, dim], x_embedding: [B, num_patches, dim]
             batch_size = x_embedding.shape[0]
+
+            if self.defer_kmeans:
+                self.ground_truth_global.append(x_tensor)
+                self.pending_target_tokens.append(x_embedding)
+                continue
 
             # Resolve local prototypes using K-Means clustering, per sample
             centers = [
@@ -549,6 +560,8 @@ def get_surrogate_models(cfg: MainConfig, cluster_number: int) -> Tuple[torch.nn
         models, cluster_number=cluster_number,
         mix=cfg.optim.mix, enc_weight=cfg.optim.enc_weight, fixed_lambda=cfg.optim.fixed_lambda,
     )
+    ensemble_loss.defer_kmeans = bool(cfg.optim.batch_kmeans and cfg.optim.batch_views and cfg.optim.use_mca
+                                      and cfg.optim.num_crops > 0 and hasattr(ensemble_extractor, "extractors"))
     
     return ensemble_extractor, models, ensemble_loss
 
@@ -572,6 +585,8 @@ def _batched_views_loss(ensemble_extractor, ensemble_loss, image, base_image, so
     batch = image.shape[0]
     stacked = torch.cat(views, dim=0)                       # [(M + 1) * B, 3, H, W]
     tokens = [model.global_local_features(stacked) for model in ensemble_extractor.extractors]
+    if ensemble_loss.defer_kmeans:
+        return _batched_kmeans_loss(ensemble_loss, tokens, batch, num_crops)
 
     per_view = []
     for j in range(num_crops + 1):
@@ -581,6 +596,36 @@ def _batched_views_loss(ensemble_extractor, ensemble_loss, image, base_image, so
             feats[i] = global_tok[rows]
             feats_local[i] = torch.stack(
                 [ensemble_extractor.get_cluster_center(tok, image.device) for tok in local_tok[rows]], dim=0)
+        per_view.append((feats, feats_local))
+    return ensemble_loss(per_view[0][0], per_view[0][1], crop_features=per_view[1:], use_mca=True)
+
+
+def _batched_kmeans_loss(ensemble_loss, tokens, batch, num_crops) -> torch.Tensor:
+    """optim.batch_kmeans: cluster the target view and all source views together, one batch per encoder.
+
+    The initial centres are drawn in the order of the one-by-one path (target: encoder by encoder; then
+    view by view, encoder by encoder), so both paths use the np.random stream identically.
+    """
+    k = ensemble_loss.cluster_number
+    n_enc = len(tokens)
+    target = ensemble_loss.pending_target_tokens
+    t_init = [np.stack([draw_init(target[i].shape[1], k) for _ in range(batch)]) for i in range(n_enc)]
+    s_init = [[] for _ in range(n_enc)]
+    for _ in range((num_crops + 1) * batch):
+        for i in range(n_enc):
+            s_init[i].append(draw_init(tokens[i][1].shape[1], k))
+
+    centres = []
+    for i, (_, local_tok) in enumerate(tokens):
+        joint = torch.cat([target[i].detach(), local_tok], dim=0)          # [(M + 2) * B, N, D]
+        centres.append(batched_kmeans(joint, np.concatenate([t_init[i], np.stack(s_init[i])])))
+    ensemble_loss.ground_truth_local = [c[:batch].detach() for c in centres]
+
+    per_view = []
+    for j in range(num_crops + 1):
+        rows = slice(j * batch, (j + 1) * batch)
+        feats = {i: tokens[i][0][rows] for i in range(n_enc)}
+        feats_local = {i: centres[i][batch:][rows] for i in range(n_enc)}
         per_view.append((feats, feats_local))
     return ensemble_loss(per_view[0][0], per_view[0][1], crop_features=per_view[1:], use_mca=True)
 

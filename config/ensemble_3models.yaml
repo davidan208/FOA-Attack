@@ -19,6 +19,7 @@ optim:
   mix: "adaptive"      # adaptive | fixed | multi_only | base_only
   fixed_lambda: 0.5    # used when mix=fixed
   batch_views: false   # true: the M + 1 views of a step go through each encoder as one batch (parallel)
+  batch_kmeans: false  # with batch_views: the K-Means of all M + 2 views run together
   full_base: false     # true: the base view is the whole source image, the M extra views stay crops
 
 model:

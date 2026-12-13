@@ -92,6 +92,10 @@ EXTRA_VARIANTS["adaptive_bv"] = (SOT, ["optim.mix=adaptive", *_BV], "adaptive la
 EXTRA_VARIANTS["uniform_bv"] = (SOT, ["optim.mix=uniform", *_BV], "all M + 1 views weigh the same, M = 5, views batched")
 EXTRA_VARIANTS["fix05_M1_full_bv"] = (SOT, [*_HALF, "optim.num_crops=1", "optim.full_base=true"],
                                      "lambda = 0.5, M = 1, base view = full image")
+# Every batched-views variant also runs the K-Means of a step in one batch (same result, less waiting).
+for _name, (_script, _over, _desc) in list(EXTRA_VARIANTS.items()):
+    if _name.endswith("_bv"):
+        EXTRA_VARIANTS[_name] = (_script, [*_over, "optim.batch_kmeans=true"], _desc)
 ALL_VARIANTS = {**VARIANTS, **EXTRA_VARIANTS}
 
 COMMON = [

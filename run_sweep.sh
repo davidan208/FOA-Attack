@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Sweep with batched views, 100 image pairs per run, 3 seeds: 18 configurations, 54 runs.
+# Sweep with batched views and batched K-Means, 100 image pairs per run, 3 seeds: 18 configurations, 54 runs.
 #   part 1  M = 1..7                      (lambda 0.5, crop scale 0.5-0.9)
 #   part 2  M = 8, 9, 10; crop scale fixed at 0.5, 0.6, 0.7, 0.8, 0.9 (M = 5);
 #           adaptive and uniform mixing (M = 5); M = 1 with the full image as base view
 # Order: part 1 before part 2, and inside a part every configuration once before the next seed.
-# Eight RTX 5090 (estimate): part 1 after ~13 h, everything after ~35 h.
+# Eight RTX 5090, estimated from the runs before batched K-Means: part 1 after ~13 h, everything after ~35 h.
+# Real speed: python timing.py --out ablation_sweep
 #
 #   SMOKE=1 GPUS=0,1,2,3,4,5,6,7 bash run_sweep.sh   # one image x two steps of every configuration first, then all
 #   GPUS=0,1,2,3,4,5,6,7 bash run_sweep.sh           # make the adversarial images
