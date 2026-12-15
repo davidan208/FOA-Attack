@@ -248,8 +248,14 @@ def watch_wandb(project, out, names, num, per_gpu, every=60):
     """
     import wandb
     load_dotenv(os.path.join(HERE, ".env"))
-    run = wandb.init(project=project, name=os.path.basename(out), resume="allow", id=os.path.basename(out),
-                     config={"images_per_run": num, "runs_per_gpu": per_gpu})
+    try:
+        run = wandb.init(project=project, entity=os.environ.get("WANDB_ENTITY") or None, name=os.path.basename(out),
+                         resume="allow", id=os.path.basename(out),
+                         config={"images_per_run": num, "runs_per_gpu": per_gpu})
+    except Exception as exc:        # a bad key or project must not stop the sweep
+        tqdm.write(f"wandb: cannot start ({type(exc).__name__}: {str(exc)[:200]}). The sweep runs without wandb; "
+                   "see README.md, section 3, to fix the key, WANDB_ENTITY or the project name.")
+        return None
     run.define_metric("timing/M")
     run.define_metric("timing/*", step_metric="timing/M")
     start, first = time.time(), None

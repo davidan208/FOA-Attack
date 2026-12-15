@@ -77,6 +77,11 @@ Tên lần chạy: `fix05_M7_bv_s1` là λ = 0,5, M = 7, seed 1; `adaptive_bv_s0
 
 Lỗi wandb (mất mạng, sai khóa) chỉ làm mất biểu đồ, không làm dừng việc tạo ảnh.
 
+Nếu thấy `403 Forbidden ... API key cannot access this resource`: khóa không có quyền ghi vào project đó. Thường là do project
+nằm trong một team: thêm dòng `WANDB_ENTITY=<tên team hoặc tên tài khoản>` vào `.env` (tên ở đầu đường dẫn
+`wandb.ai/<entity>/<project>`), hoặc dùng khóa của đúng tài khoản đó (wandb.ai/authorize). Kiểm tra nhanh:
+`.venv/bin/python -c "import wandb; wandb.login(relogin=True)"` rồi dán khóa.
+
 ## 4. Chấm và lấy kết quả
 
 Chạy được trong lúc đang tạo ảnh (ở cửa sổ `tmux` khác) và chạy lại nhiều lần: phần đã chấm được bỏ qua.

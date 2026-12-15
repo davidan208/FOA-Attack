@@ -39,7 +39,8 @@ def main():
     import wandb
     load_dotenv(os.path.join(HERE, ".env"))
     name = os.path.basename(os.path.normpath(out))
-    run = wandb.init(project=args.project, name=name, id=name, resume="allow")
+    run = wandb.init(project=args.project, entity=os.environ.get("WANDB_ENTITY") or None, name=name, id=name,
+                     resume="allow")
     run.define_metric("results/M")
     run.define_metric("results/*", step_metric="results/M")
 
