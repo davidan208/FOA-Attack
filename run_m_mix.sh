@@ -57,6 +57,8 @@ if [ "$STAGE" = eval ]; then
     fi
     exit
 fi
+# shellcheck disable=SC1091
+source prefetch_models.sh      # encoders downloaded once, then every run reads them from disk
 for phase in $PHASES; do
     if [ "$phase" != 1 ] && [ ! -f gpu_profile.json ] && [ -z "${PER_GPU:-}" ]; then
         .venv/bin/python bench_gpu.py --gpu "${GPUS%%,*}"

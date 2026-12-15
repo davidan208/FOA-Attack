@@ -29,6 +29,10 @@ DEEPSEEK_API_KEY=...     # chỉ cần cho bước chấm
 
 ## 2. Chạy
 
+Lần chạy đầu tự tải ba bộ mã hóa (khoảng 7 GB) một lần, trước khi chia việc cho các card; sau đó mọi lần chạy đọc mô hình
+từ ổ đĩa, không gọi mạng. Nếu server không vào được huggingface.co, script dừng và in hướng dẫn: đặt `HF_ENDPOINT` sang
+một mirror vào được, hoặc chép mô hình từ máy khác bằng `rsync`.
+
 Chạy trong `tmux`. Một lệnh cho toàn bộ phần tạo ảnh, tự dùng mọi card của máy:
 
 ```bash

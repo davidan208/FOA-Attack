@@ -39,6 +39,8 @@ if [ "$STAGE" != gen ]; then
 fi
 
 if [ "$STAGE" = all ] || [ "$STAGE" = gen ]; then
+    # shellcheck disable=SC1091
+    source prefetch_models.sh
     SMOKE_FLAG=--skip-smoke
     [ "$SMOKE" = 1 ] && SMOKE_FLAG=
     python ablation_runs.py --out "$OUT" --gpus "$GPUS" --shard "$SHARD" --seeds "$SEEDS" ${ONLY:+--only "$ONLY"} ${PER_GPU:+--per-gpu "$PER_GPU"} ${WANDB_PROJECT:+--wandb "$WANDB_PROJECT"} $SMOKE_FLAG
